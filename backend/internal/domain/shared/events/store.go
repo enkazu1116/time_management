@@ -1,13 +1,13 @@
 package events
 
-import (
-	"context"
-)
+import "context"
 
-// Store はイベントの追記と購読を行うポート。
+// Store は各ドメインのイベントを格納・購読するポート。
+// 初期は Polling 前提。共通 Envelope は後で必要になったら足す。
 type Store interface {
-	Append(ctx context.Context, events ...Envelope) error
-	Subscribe(ctx context.Context, groupID string, handler Handler) error
+	Append(ctx context.Context, payload []byte) error
+	Subscribe(ctx context.Context, handler Handler) error
 }
 
-type Handler func(ctx context.Context, event Envelope) error
+// Handler は Subscribe で1件ずつ渡される。
+type Handler func(ctx context.Context, payload []byte) error

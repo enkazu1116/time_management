@@ -2,7 +2,6 @@ package kafka
 
 import (
 	"context"
-	"encoding/json"
 	"fmt"
 	"time"
 
@@ -11,57 +10,43 @@ import (
 	"github.com/segmentio/kafka-go"
 )
 
-// Store は Kafka topic をイベントストアとして使う。
+// Store は Kafka topic をイベントストアとして使う（Polling 購読）。
 type Store struct {
-	writer *kafka.Writer
-	cfg    Config
+	writer  *kafka.Writer
+	brokers []string
+	topic   string
+	groupID string
 }
 
-func NewStore(cfg Config) *Store {
+func NewStore(brokers []string, topic, groupID string) *Store {
 	return &Store{
-		cfg: cfg,
+		brokers: brokers,
+		topic:   topic,
+		groupID: groupID,
 		writer: &kafka.Writer{
-			Addr:         kafka.TCP(cfg.Brokers...),
-			Topic:        cfg.Topic,
-			Balancer:     &kafka.Hash{},
+			Addr:         kafka.TCP(brokers...),
+			Topic:        topic,
 			RequiredAcks: kafka.RequireOne,
 		},
 	}
 }
 
-func (s *Store) Append(ctx context.Context, envs ...events.Envelope) error {
-	if len(envs) == 0 {
-		return nil
-	}
-
-	msgs := make([]kafka.Message, 0, len(envs))
-	for _, env := range envs {
-		body, err := json.Marshal(env)
-		if err != nil {
-			return fmt.Errorf("kafka eventstore: marshal: %w", err)
-		}
-		msgs = append(msgs, kafka.Message{
-			Key:   []byte(env.AggregateType + ":" + env.AggregateID.String()),
-			Value: body,
-			Time:  env.OccurredAt,
-		})
-	}
-
-	if err := s.writer.WriteMessages(ctx, msgs...); err != nil {
+func (s *Store) Append(ctx context.Context, payload []byte) error {
+	if err := s.writer.WriteMessages(ctx, kafka.Message{Value: payload}); err != nil {
 		return fmt.Errorf("kafka eventstore: append: %w", err)
 	}
 	return nil
 }
 
-func (s *Store) Subscribe(ctx context.Context, groupID string, handler events.Handler) error {
+func (s *Store) Subscribe(ctx context.Context, handler events.Handler) error {
 	reader := kafka.NewReader(kafka.ReaderConfig{
-		Brokers:     s.cfg.Brokers,
-		Topic:       s.cfg.Topic,
-		GroupID:     groupID,
+		Brokers:     s.brokers,
+		Topic:       s.topic,
+		GroupID:     s.groupID,
 		StartOffset: kafka.FirstOffset,
 		MinBytes:    1,
 		MaxBytes:    10e6,
-		MaxWait:     time.Second,
+		MaxWait:     time.Second, // Polling 間隔の上限
 	})
 	defer reader.Close()
 
@@ -70,12 +55,7 @@ func (s *Store) Subscribe(ctx context.Context, groupID string, handler events.Ha
 		if err != nil {
 			return err
 		}
-
-		var env events.Envelope
-		if err := json.Unmarshal(msg.Value, &env); err != nil {
-			return fmt.Errorf("kafka eventstore: unmarshal: %w", err)
-		}
-		if err := handler(ctx, env); err != nil {
+		if err := handler(ctx, msg.Value); err != nil {
 			return err
 		}
 		if err := reader.CommitMessages(ctx, msg); err != nil {
